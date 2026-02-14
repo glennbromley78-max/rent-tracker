@@ -1,0 +1,815 @@
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
+import { Home, Users, FileText, DollarSign, Plus, Trash2, Check, AlertTriangle, X, Edit2, ChevronRight, Clock, Settings, LogOut, LogIn, Eye, EyeOff, Shield, User, CreditCard, RefreshCw, Menu, ChevronDown } from "lucide-react";
+
+const COLORS = ["#6366f1","#06b6d4","#f59e0b","#ef4444","#10b981","#ec4899","#8b5cf6","#14b8a6"];
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const SK = "renttracker_v2";
+
+const now = () => new Date();
+const curMonth = () => { const d = now(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`; };
+const monthLabel = (m) => { const [y,mo] = m.split("-").map(Number); return `${MONTHS[mo-1]} ${y}`; };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+
+const defaultDB = {
+  users: [],
+  adminClaimed: false,
+  housemates: [],
+  payments: [],
+  bills: [],
+  recurring: [],
+  generatedMonths: [],
+  house: { name: "My Rental", landlordRent: 0, rentDueDay: 1, currency: "$" }
+};
+
+// Storage helpers
+const load = async () => {
+  try { const r = await window.storage.get(SK); return r?.value ? JSON.parse(r.value) : null; }
+  catch { return null; }
+};
+const persist = async (db) => {
+  try { await window.storage.set(SK, JSON.stringify(db)); } catch(e) { console.error(e); }
+};
+
+// Components
+const Btn = ({ children, onClick, variant="primary", className="", size="md", disabled }) => {
+  const base = "font-semibold rounded-xl transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none";
+  const sz = { sm:"px-3 py-1.5 text-xs", md:"px-4 py-2.5 text-sm", lg:"px-6 py-3" };
+  const vr = {
+    primary:"bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-500/20",
+    secondary:"bg-gray-700 hover:bg-gray-600 text-white",
+    danger:"bg-red-600/20 hover:bg-red-600/30 text-red-400",
+    success:"bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-500/20",
+    ghost:"bg-transparent hover:bg-gray-700/50 text-gray-400 hover:text-white"
+  };
+  return <button onClick={onClick} disabled={disabled} className={`${base} ${sz[size]} ${vr[variant]} ${className}`}>{children}</button>;
+};
+
+const Input = ({ label, value, onChange, type="text", placeholder, icon:Icon }) => (
+  <div className="mb-3">
+    {label && <label className="text-sm text-gray-400 mb-1 block">{label}</label>}
+    <div className="relative">
+      {Icon && <Icon size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500"/>}
+      <input type={type} value={value||""} onChange={e=>onChange(e.target.value)} placeholder={placeholder}
+        className={`w-full bg-gray-700/60 border border-gray-600 rounded-xl ${Icon?"pl-10":"pl-4"} pr-4 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition`}/>
+    </div>
+  </div>
+);
+
+const Modal = ({ title, children, onClose }) => (
+  <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={onClose}>
+    <div className="bg-gray-800 rounded-2xl p-6 w-full max-w-md border border-gray-700 shadow-2xl animate-in" onClick={e=>e.stopPropagation()}>
+      <div className="flex justify-between items-center mb-4">
+        <h3 className="text-lg font-bold text-white">{title}</h3>
+        <button onClick={onClose} className="text-gray-400 hover:text-white transition"><X size={20}/></button>
+      </div>
+      {children}
+    </div>
+  </div>
+);
+
+const Badge = ({ text, color="gray" }) => {
+  const c = { gray:"bg-gray-700 text-gray-300", green:"bg-emerald-500/20 text-emerald-400", amber:"bg-amber-500/20 text-amber-400", red:"bg-red-500/20 text-red-400", indigo:"bg-indigo-500/20 text-indigo-400", cyan:"bg-cyan-500/20 text-cyan-400" };
+  return <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${c[color]}`}>{text}</span>;
+};
+
+const ProgressBar = ({ paid, total }) => {
+  const pct = total > 0 ? Math.min((paid/total)*100,100) : 0;
+  return (
+    <div className="w-full bg-gray-700 rounded-full h-2.5 overflow-hidden">
+      <div className="h-full rounded-full transition-all duration-500" style={{ width:`${pct}%`, background: pct>=100?"#10b981":pct>50?"#6366f1":"#f59e0b" }}/>
+    </div>
+  );
+};
+
+const StatCard = ({ icon:Icon, label, value, sub, color="indigo" }) => {
+  const bg = { indigo:"from-indigo-500/15 to-transparent border-indigo-500/20", cyan:"from-cyan-500/15 to-transparent border-cyan-500/20", amber:"from-amber-500/15 to-transparent border-amber-500/20", emerald:"from-emerald-500/15 to-transparent border-emerald-500/20", red:"from-red-500/15 to-transparent border-red-500/20" };
+  const ic = { indigo:"text-indigo-400", cyan:"text-cyan-400", amber:"text-amber-400", emerald:"text-emerald-400", red:"text-red-400" };
+  return (
+    <div className={`bg-gradient-to-br ${bg[color]} border rounded-2xl p-4`}>
+      <div className="flex items-center gap-2 mb-1"><Icon size={16} className={ic[color]}/><span className="text-xs text-gray-400">{label}</span></div>
+      <p className="text-xl font-bold text-white">{value}</p>
+      {sub && <p className="text-xs text-gray-500 mt-0.5">{sub}</p>}
+    </div>
+  );
+};
+
+// ─── MAIN APP ───
+export default function RentTracker() {
+  const [db, setDb] = useState(defaultDB);
+  const [user, setUser] = useState(null); // { id, username, role }
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState("dashboard");
+  const [modal, setModal] = useState(null);
+  const [form, setForm] = useState({});
+  const [month, setMonth] = useState(curMonth);
+  const [loginForm, setLoginForm] = useState({ username:"", pin:"" });
+  const [authMode, setAuthMode] = useState("login"); // login | register
+  const [authError, setAuthError] = useState("");
+  const [showPin, setShowPin] = useState(false);
+
+  const isAdmin = user?.role === "admin";
+  const c = db.house.currency || "$";
+  const fmt = (n) => `${c}${Number(n||0).toFixed(2)}`;
+
+  const save = useCallback(async (newDb) => { setDb(newDb); await persist(newDb); }, []);
+
+  useEffect(() => {
+    (async () => {
+      const stored = await load();
+      if (stored) setDb(stored);
+      setLoading(false);
+    })();
+  }, []);
+
+  // ─── AUTH ───
+  const handleAuth = async () => {
+    setAuthError("");
+    const { username, pin } = loginForm;
+    if (!username || !pin) { setAuthError("Fill in all fields"); return; }
+    if (pin.length < 4) { setAuthError("PIN must be at least 4 digits"); return; }
+
+    let d = { ...db };
+    if (authMode === "register") {
+      if (d.users.find(u => u.username.toLowerCase() === username.toLowerCase())) {
+        setAuthError("Username already taken"); return;
+      }
+      const role = d.adminClaimed ? "housemate" : "admin";
+      const newUser = { id: uid(), username, pin, role };
+      d.users = [...d.users, newUser];
+      if (!d.adminClaimed) d.adminClaimed = true;
+      await save(d);
+      setUser({ id: newUser.id, username: newUser.username, role: newUser.role });
+    } else {
+      const found = d.users.find(u => u.username.toLowerCase() === username.toLowerCase() && u.pin === pin);
+      if (!found) { setAuthError("Invalid credentials"); return; }
+      setUser({ id: found.id, username: found.username, role: found.role });
+    }
+    setLoginForm({ username:"", pin:"" });
+  };
+
+  const logout = () => { setUser(null); setPage("dashboard"); };
+
+  // ─── DATA HELPERS ───
+  const myHousemate = useMemo(() => {
+    if (!user) return null;
+    return db.housemates.find(h => h.linkedUserId === user.id);
+  }, [user, db.housemates]);
+
+  const monthPayments = db.payments.filter(p => p.month === month);
+  const monthBillPayments = monthPayments.filter(p => p.category === "bill");
+  const rentInPayments = monthPayments.filter(p => p.category === "rent_in");
+  const rentOutPayments = monthPayments.filter(p => p.category === "rent_out");
+
+  const paidRentIn = rentInPayments.filter(p=>p.status==="paid");
+  const paidRentOut = rentOutPayments.filter(p=>p.status==="paid");
+  const paidBills = monthBillPayments.filter(p=>p.status==="paid");
+  const totalCollected = paidRentIn.reduce((s,p) => s + p.amount, 0);
+  const totalRentDue = db.housemates.filter(h=>h.active!==false).reduce((s,h) => s + h.share, 0);
+  const landlordPaid = paidRentOut.reduce((s,p) => s + p.amount, 0);
+  const totalBills = db.bills.reduce((s,b) => s + b.amount, 0);
+  const totalBillsPaid = paidBills.reduce((s,p) => s + p.amount, 0);
+  const net = totalCollected - landlordPaid - totalBillsPaid;
+
+  const hmPaid = (hmId) => paidRentIn.filter(p=>p.housemateId===hmId).reduce((s,p)=>s+p.amount,0);
+  const billPaid = (bId) => paidBills.filter(p=>p.billId===bId).reduce((s,p)=>s+p.amount,0);
+
+  const chartData = Array.from({length:6},(_,i)=>{
+    const d=new Date(); d.setMonth(d.getMonth()-(5-i));
+    const m=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
+    const inc=db.payments.filter(p=>p.month===m&&p.category==="rent_in"&&p.status==="paid").reduce((s,p)=>s+p.amount,0);
+    const out=db.payments.filter(p=>p.month===m&&(p.category==="rent_out"||p.category==="bill")&&p.status==="paid").reduce((s,p)=>s+p.amount,0);
+    return { name:MONTHS[d.getMonth()], income:inc, expenses:out };
+  });
+
+  // ─── ACTIONS ───
+  const addHousemate = () => {
+    if (!form.name||!form.share) return;
+    const hm = { id:uid(), name:form.name, share:parseFloat(form.share), active:true, linkedUserId:null };
+    save({...db, housemates:[...db.housemates, hm]});
+    setModal(null); setForm({});
+  };
+
+  const toggleHousemate = (id) => {
+    save({...db, housemates:db.housemates.map(h=>h.id===id?{...h,active:!h.active}:h)});
+  };
+
+  const linkUser = (hmId, userId) => {
+    save({...db, housemates:db.housemates.map(h=>h.id===hmId?{...h,linkedUserId:userId}:h)});
+  };
+
+  const setRole = (userId, role) => {
+    save({...db, users:db.users.map(u=>u.id===userId?{...u,role}:u)});
+    if (user?.id===userId) setUser({...user, role});
+  };
+
+  const addBill = () => {
+    if (!form.name||!form.amount) return;
+    const bill = { id:uid(), name:form.name, amount:parseFloat(form.amount), recurring:form.recurring!==false };
+    const newDb = {...db, bills:[...db.bills, bill]};
+    if (bill.recurring) newDb.recurring = [...newDb.recurring, { id:uid(), type:"bill", billId:bill.id, name:bill.name, amount:bill.amount }];
+    save(newDb);
+    setModal(null); setForm({});
+  };
+
+  const removeBill = (id) => {
+    save({...db, bills:db.bills.filter(b=>b.id!==id), recurring:db.recurring.filter(r=>r.billId!==id), payments:db.payments.filter(p=>p.billId!==id)});
+  };
+
+  const addPayment = (cat, amount, extra={}) => {
+    const p = { id:uid(), category:cat, amount:parseFloat(amount), month, date:now().toISOString(), createdBy:user?.id, ...extra };
+    save({...db, payments:[...db.payments, p]});
+  };
+
+  const updatePaymentStatus = (pId, status) => {
+    save({...db, payments:db.payments.map(p=>p.id===pId?{...p,status,statusDate:now().toISOString()}:p)});
+  };
+
+  const removeRecurring = (id) => {
+    save({...db, recurring:db.recurring.filter(r=>r.id!==id)});
+  };
+
+  const generateMonthly = () => {
+    const m = month;
+    if (db.generatedMonths.includes(m)) return;
+    let newPayments = [...db.payments];
+    // Rent in for each active housemate
+    db.housemates.filter(h=>h.active!==false).forEach(h=>{
+      const exists = newPayments.find(p=>p.month===m&&p.category==="rent_in"&&p.housemateId===h.id);
+      if (!exists) {
+        newPayments.push({ id:uid(), category:"rent_in", amount:h.share, month:m, date:now().toISOString(), housemateId:h.id, status:"pending", createdBy:"system" });
+      }
+    });
+    // Rent out to landlord
+    if (!newPayments.find(p=>p.month===m&&p.category==="rent_out")) {
+      newPayments.push({ id:uid(), category:"rent_out", amount:db.house.landlordRent, month:m, date:now().toISOString(), status:"pending", createdBy:"system" });
+    }
+    // Bills
+    db.bills.forEach(b=>{
+      const exists = newPayments.find(p=>p.month===m&&p.category==="bill"&&p.billId===b.id);
+      if (!exists) {
+        newPayments.push({ id:uid(), category:"bill", amount:b.amount, month:m, date:now().toISOString(), billId:b.id, billName:b.name, status:"pending", createdBy:"system" });
+      }
+    });
+    save({...db, payments:newPayments, generatedMonths:[...db.generatedMonths, m]});
+  };
+
+  // Month nav
+  const shiftMonth = (dir) => {
+    const [y,m] = month.split("-").map(Number);
+    const d = new Date(y, m-1+dir);
+    setMonth(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);
+  };
+
+  // ─── PAGES ───
+  const navItems = useMemo(() => {
+    const items = [{ id:"dashboard", icon:Home, label:"Dashboard" }];
+    if (isAdmin) items.push({ id:"housemates", icon:Users, label:"Housemates" });
+    items.push({ id:"payments", icon:CreditCard, label:"Payments" });
+    items.push({ id:"bills", icon:FileText, label:"Bills" });
+    if (isAdmin) items.push({ id:"settings", icon:Settings, label:"Settings" });
+    return items;
+  }, [isAdmin]);
+
+  // ─── RENDER ───
+  if (loading) return (
+    <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+      <div className="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"/>
+    </div>
+  );
+
+  // ─── LOGIN PAGE ───
+  if (!user) return (
+    <div className="min-h-screen bg-gray-950 flex items-center justify-center p-4">
+      <div className="w-full max-w-sm">
+        <div className="text-center mb-8">
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center mx-auto mb-4 shadow-xl shadow-indigo-500/30">
+            <Home size={28} className="text-white"/>
+          </div>
+          <h1 className="text-2xl font-bold text-white">RentTracker</h1>
+          <p className="text-gray-500 text-sm mt-1">Rental finance made easy</p>
+        </div>
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6">
+          <div className="flex bg-gray-800 rounded-xl mb-5 p-1">
+            {["login","register"].map(m=>(
+              <button key={m} onClick={()=>{setAuthMode(m);setAuthError("");}}
+                className={`flex-1 py-2 text-sm font-medium rounded-lg transition ${authMode===m?"bg-indigo-600 text-white":"text-gray-400 hover:text-white"}`}>
+                {m==="login"?"Sign In":"Register"}
+              </button>
+            ))}
+          </div>
+          {!db.adminClaimed && authMode==="register" && (
+            <div className="bg-indigo-500/10 border border-indigo-500/20 rounded-xl p-3 mb-4 flex items-start gap-2">
+              <Shield size={16} className="text-indigo-400 mt-0.5 shrink-0"/>
+              <p className="text-xs text-indigo-300">First registration becomes the <strong>Admin</strong> with full access.</p>
+            </div>
+          )}
+          <Input label="Username" value={loginForm.username} onChange={v=>setLoginForm({...loginForm,username:v})} placeholder="Your name" icon={User}/>
+          <div className="mb-3">
+            <label className="text-sm text-gray-400 mb-1 block">PIN</label>
+            <div className="relative">
+              <input type={showPin?"text":"password"} value={loginForm.pin} onChange={e=>setLoginForm({...loginForm,pin:e.target.value})}
+                placeholder="4+ digit PIN" className="w-full bg-gray-700/60 border border-gray-600 rounded-xl pl-4 pr-10 py-2.5 text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"/>
+              <button onClick={()=>setShowPin(!showPin)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300">
+                {showPin ? <EyeOff size={16}/> : <Eye size={16}/>}
+              </button>
+            </div>
+          </div>
+          {authError && <p className="text-red-400 text-xs mb-3">{authError}</p>}
+          <Btn className="w-full" onClick={handleAuth}>
+            <LogIn size={16}/> {authMode==="login"?"Sign In":"Create Account"}
+          </Btn>
+        </div>
+        {db.users.length > 0 && authMode === "login" && (
+          <div className="mt-4 text-center">
+            <p className="text-xs text-gray-600">Registered users: {db.users.map(u=>u.username).join(", ")}</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // ─── AUTHENTICATED LAYOUT ───
+  const Sidebar = () => (
+    <div className="hidden lg:flex flex-col w-64 bg-gray-900 border-r border-gray-800 min-h-screen p-4">
+      <div className="flex items-center gap-3 mb-8 px-2">
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/30">
+          <Home size={18} className="text-white"/>
+        </div>
+        <div>
+          <h1 className="text-sm font-bold text-white">RentTracker</h1>
+          <p className="text-xs text-gray-500">{db.house.name}</p>
+        </div>
+      </div>
+      <nav className="flex-1 space-y-1">
+        {navItems.map(item=>(
+          <button key={item.id} onClick={()=>setPage(item.id)}
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${page===item.id?"bg-indigo-600/20 text-indigo-400":"text-gray-400 hover:text-white hover:bg-gray-800"}`}>
+            <item.icon size={18}/> {item.label}
+          </button>
+        ))}
+      </nav>
+      <div className="border-t border-gray-800 pt-4 mt-4">
+        <div className="flex items-center gap-3 px-2 mb-3">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-purple-500 flex items-center justify-center text-xs font-bold text-white">
+            {user.username[0].toUpperCase()}
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium text-white truncate">{user.username}</p>
+            <p className="text-xs text-gray-500">{isAdmin ? "Admin" : "Housemate"}</p>
+          </div>
+        </div>
+        <Btn variant="ghost" size="sm" className="w-full" onClick={logout}><LogOut size={14}/> Sign Out</Btn>
+      </div>
+    </div>
+  );
+
+  const MobileNav = () => (
+    <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-gray-900/95 backdrop-blur border-t border-gray-800 z-40 px-2 py-1.5 flex justify-around">
+      {navItems.map(item=>(
+        <button key={item.id} onClick={()=>setPage(item.id)}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-xs transition ${page===item.id?"text-indigo-400":"text-gray-500"}`}>
+          <item.icon size={20}/> <span>{item.label}</span>
+        </button>
+      ))}
+      <button onClick={logout} className="flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-xs text-gray-500">
+        <LogOut size={20}/> <span>Out</span>
+      </button>
+    </div>
+  );
+
+  const MobileHeader = () => (
+    <div className="lg:hidden bg-gray-900/80 backdrop-blur border-b border-gray-800 sticky top-0 z-30 px-4 py-3 flex items-center justify-between">
+      <div className="flex items-center gap-2">
+        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center"><Home size={16} className="text-white"/></div>
+        <span className="font-bold text-sm">{navItems.find(n=>n.id===page)?.label || "RentTracker"}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button onClick={()=>shiftMonth(-1)} className="text-gray-400 hover:text-white px-1 text-lg">‹</button>
+        <span className="text-xs font-medium min-w-20 text-center">{monthLabel(month)}</span>
+        <button onClick={()=>shiftMonth(1)} className="text-gray-400 hover:text-white px-1 text-lg">›</button>
+      </div>
+    </div>
+  );
+
+  const MonthNav = () => (
+    <div className="hidden lg:flex items-center gap-2 mb-6">
+      <button onClick={()=>shiftMonth(-1)} className="text-gray-400 hover:text-white px-2 py-1 text-lg transition">‹</button>
+      <span className="text-sm font-semibold min-w-28 text-center">{monthLabel(month)}</span>
+      <button onClick={()=>shiftMonth(1)} className="text-gray-400 hover:text-white px-2 py-1 text-lg transition">›</button>
+      {isAdmin && (
+        <div className="ml-auto flex gap-2">
+          <Btn size="sm" onClick={generateMonthly} disabled={db.generatedMonths.includes(month)}>
+            <RefreshCw size={14}/> {db.generatedMonths.includes(month) ? "Generated" : "Generate Monthly"}
+          </Btn>
+        </div>
+      )}
+    </div>
+  );
+
+  // Filter payments for housemate role
+  const visiblePayments = isAdmin ? monthPayments :
+    monthPayments.filter(p => p.housemateId === myHousemate?.id || p.category === "bill" || p.category === "rent_out");
+
+  // ─── DASHBOARD ───
+  const DashboardPage = () => (
+    <div className="space-y-5">
+      {isAdmin && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <StatCard icon={DollarSign} label="Collected" value={fmt(totalCollected)} sub={`of ${fmt(totalRentDue)}`} color="emerald"/>
+          <StatCard icon={Home} label="Landlord" value={fmt(db.house.landlordRent)} sub={`${fmt(landlordPaid)} paid`} color="indigo"/>
+          <StatCard icon={FileText} label="Bills" value={fmt(totalBills)} sub={`${fmt(totalBillsPaid)} paid`} color="amber"/>
+          <StatCard icon={net>=0?Check:AlertTriangle} label="Net" value={fmt(net)} sub={net>=0?"Ahead":"Behind"} color={net>=0?"cyan":"red"}/>
+        </div>
+      )}
+      {!isAdmin && !myHousemate && (
+        <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-5 flex items-start gap-3">
+          <AlertTriangle size={18} className="text-amber-400 mt-0.5 shrink-0"/>
+          <div>
+            <p className="text-sm font-medium text-amber-300">Account Not Linked</p>
+            <p className="text-xs text-gray-400 mt-1">Ask your admin to link your account to a housemate profile to see your payment status.</p>
+          </div>
+        </div>
+      )}
+      {!isAdmin && myHousemate && (
+        <div className="grid grid-cols-2 gap-3">
+          <StatCard icon={DollarSign} label="Your Rent" value={fmt(myHousemate.share)} sub="per month" color="indigo"/>
+          <StatCard icon={hmPaid(myHousemate.id)>=myHousemate.share?Check:Clock} label="Status" value={fmt(hmPaid(myHousemate.id))} sub={hmPaid(myHousemate.id)>=myHousemate.share?"Paid":"Outstanding"} color={hmPaid(myHousemate.id)>=myHousemate.share?"emerald":"amber"}/>
+        </div>
+      )}
+      {/* Housemate summary */}
+      {db.housemates.filter(h=>h.active!==false).length > 0 && (isAdmin || myHousemate) && (
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+          <h3 className="text-sm font-semibold text-gray-400 mb-4">{isAdmin ? "Housemate Payments" : "Your Payment Status"}</h3>
+          <div className="space-y-3">
+            {(isAdmin ? db.housemates.filter(h=>h.active!==false) : [myHousemate].filter(Boolean)).map((hm,i)=>{
+              const p = hmPaid(hm.id);
+              const status = p >= hm.share ? "paid" : p > 0 ? "partial" : "unpaid";
+              return (
+                <div key={hm.id} className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0" style={{background:COLORS[i%COLORS.length]+"33",color:COLORS[i%COLORS.length]}}>
+                    {hm.name[0]}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex justify-between items-center mb-1">
+                      <span className="text-sm font-medium truncate">{hm.name}</span>
+                      <Badge text={status==="paid"?"Paid":status==="partial"?"Partial":"Unpaid"} color={status==="paid"?"green":status==="partial"?"amber":"red"}/>
+                    </div>
+                    <ProgressBar paid={p} total={hm.share}/>
+                    <p className="text-xs text-gray-500 mt-1">{fmt(p)} / {fmt(hm.share)}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {isAdmin && (
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+          <h3 className="text-sm font-semibold text-gray-400 mb-3">6 Month Cash Flow</h3>
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={chartData}>
+              <XAxis dataKey="name" tick={{fill:"#6b7280",fontSize:11}} axisLine={false} tickLine={false}/>
+              <YAxis tick={{fill:"#6b7280",fontSize:11}} axisLine={false} tickLine={false}/>
+              <Tooltip contentStyle={{background:"#1f2937",border:"1px solid #374151",borderRadius:12,color:"#fff"}}/>
+              <Bar dataKey="income" fill="#6366f1" radius={[4,4,0,0]} name="Income"/>
+              <Bar dataKey="expenses" fill="#06b6d4" radius={[4,4,0,0]} name="Expenses"/>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+      {db.housemates.length===0 && isAdmin && (
+        <div className="text-center py-10 text-gray-500">
+          <Users size={40} className="mx-auto mb-3 opacity-30"/>
+          <p className="font-medium mb-1">Get started</p>
+          <p className="text-sm mb-4">Set up your property, add housemates, and bills.</p>
+          <div className="flex gap-2 justify-center flex-wrap">
+            <Btn size="sm" onClick={()=>setPage("settings")}>Property Settings</Btn>
+            <Btn size="sm" variant="secondary" onClick={()=>setPage("housemates")}>Add Housemates</Btn>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  // ─── HOUSEMATES (admin) ───
+  const HousematesPage = () => (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="text-lg font-bold">Housemates</h2>
+        <Btn size="sm" onClick={()=>{setForm({});setModal("addHm");}}><Plus size={14}/> Add</Btn>
+      </div>
+      {db.housemates.length===0 ? (
+        <div className="text-center py-12 text-gray-500"><Users size={40} className="mx-auto mb-3 opacity-30"/><p>No housemates yet.</p></div>
+      ) : db.housemates.map((hm,i)=>(
+        <div key={hm.id} className={`bg-gray-900 border border-gray-800 rounded-2xl p-5 ${hm.active===false?"opacity-50":""}`}>
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold" style={{background:COLORS[i%COLORS.length]+"33",color:COLORS[i%COLORS.length]}}>
+                {hm.name[0]}
+              </div>
+              <div>
+                <p className="font-semibold">{hm.name}</p>
+                <p className="text-xs text-gray-500">{fmt(hm.share)}/mo {hm.active===false && "• Inactive"}</p>
+              </div>
+            </div>
+            <div className="flex gap-2 items-center">
+              <Badge text={hm.active!==false?"Active":"Inactive"} color={hm.active!==false?"green":"gray"}/>
+              <Btn variant={hm.active!==false?"danger":"success"} size="sm" onClick={()=>toggleHousemate(hm.id)}>
+                {hm.active!==false?"Deactivate":"Activate"}
+              </Btn>
+            </div>
+          </div>
+          {/* Link user account */}
+          <div className="bg-gray-800/50 rounded-xl p-3 mt-2">
+            <p className="text-xs text-gray-400 mb-2">Linked Account</p>
+            {hm.linkedUserId ? (
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-emerald-400">{db.users.find(u=>u.id===hm.linkedUserId)?.username || "Unknown"}</span>
+                <Btn variant="ghost" size="sm" onClick={()=>linkUser(hm.id,null)}>Unlink</Btn>
+              </div>
+            ) : (
+              <div className="flex gap-2 flex-wrap">
+                {db.users.filter(u=>u.role!=="admin"&&!db.housemates.find(h=>h.linkedUserId===u.id)).map(u=>(
+                  <Btn key={u.id} variant="secondary" size="sm" onClick={()=>linkUser(hm.id,u.id)}>Link {u.username}</Btn>
+                ))}
+                {db.users.filter(u=>u.role!=="admin"&&!db.housemates.find(h=>h.linkedUserId===u.id)).length===0 && (
+                  <span className="text-xs text-gray-500">No unlinked users. They must register first.</span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      ))}
+      {/* User management */}
+      {db.users.length > 1 && (
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+          <h3 className="text-sm font-semibold text-gray-400 mb-3">User Roles</h3>
+          {db.users.filter(u=>u.id!==user.id).map(u=>(
+            <div key={u.id} className="flex items-center justify-between py-2 border-b border-gray-800 last:border-0">
+              <div className="flex items-center gap-2">
+                <User size={14} className="text-gray-500"/>
+                <span className="text-sm">{u.username}</span>
+                <Badge text={u.role} color={u.role==="admin"?"indigo":"cyan"}/>
+              </div>
+              <Btn variant="ghost" size="sm" onClick={()=>setRole(u.id, u.role==="admin"?"housemate":"admin")}>
+                Toggle Role
+              </Btn>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  // ─── PAYMENTS ───
+  const PaymentsPage = () => {
+    const canMarkPaid = (p) => {
+      if (isAdmin) return true;
+      if (p.category==="rent_in" && p.housemateId===myHousemate?.id) return true;
+      return false;
+    };
+    return (
+      <div className="space-y-4">
+        <div className="flex justify-between items-center">
+          <h2 className="text-lg font-bold">Payments</h2>
+          {isAdmin && (
+            <div className="flex gap-2">
+              <Btn size="sm" onClick={generateMonthly} disabled={db.generatedMonths.includes(month)}>
+                <RefreshCw size={14}/> {db.generatedMonths.includes(month)?"Generated":"Generate"}
+              </Btn>
+              <Btn size="sm" variant="secondary" onClick={()=>{setForm({category:"rent_in"});setModal("addPayment");}}>
+                <Plus size={14}/> Add
+              </Btn>
+            </div>
+          )}
+        </div>
+        {visiblePayments.length===0 ? (
+          <div className="text-center py-12 text-gray-500">
+            <CreditCard size={40} className="mx-auto mb-3 opacity-30"/>
+            <p>{isAdmin ? "No payments yet. Generate monthly entries or add manually." : "No payments for this month."}</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {["rent_in","rent_out","bill"].map(cat=>{
+              const items = visiblePayments.filter(p=>p.category===cat);
+              if (items.length===0) return null;
+              const label = cat==="rent_in"?"Rent In (Housemates)":cat==="rent_out"?"Rent Out (Landlord)":"Bills";
+              const icon = cat==="rent_in"?DollarSign:cat==="rent_out"?Home:FileText;
+              const Icon = icon;
+              return (
+                <div key={cat} className="bg-gray-900 border border-gray-800 rounded-2xl p-4">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Icon size={16} className={cat==="rent_in"?"text-emerald-400":cat==="rent_out"?"text-indigo-400":"text-amber-400"}/>
+                    <h3 className="text-sm font-semibold text-gray-300">{label}</h3>
+                  </div>
+                  {items.map(p=>{
+                    const hmName = p.housemateId ? db.housemates.find(h=>h.id===p.housemateId)?.name : null;
+                    const billName = p.billName || db.bills.find(b=>b.id===p.billId)?.name;
+                    const isPaid = p.status==="paid";
+                    return (
+                      <div key={p.id} className="flex items-center justify-between py-2.5 border-b border-gray-800/50 last:border-0">
+                        <div>
+                          <p className="text-sm font-medium">{hmName || billName || "Landlord Rent"}</p>
+                          <p className="text-xs text-gray-500">{fmt(p.amount)}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge text={isPaid?"Paid":"Pending"} color={isPaid?"green":"amber"}/>
+                          {!isPaid && canMarkPaid(p) && (
+                            <Btn variant="success" size="sm" onClick={()=>updatePaymentStatus(p.id,"paid")}>
+                              <Check size={12}/> Pay
+                            </Btn>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // ─── BILLS ───
+  const BillsPage = () => (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="text-lg font-bold">Bills</h2>
+        {isAdmin && <Btn size="sm" onClick={()=>{setForm({recurring:true});setModal("addBill");}}><Plus size={14}/> Add Bill</Btn>}
+      </div>
+      {db.bills.length===0 ? (
+        <div className="text-center py-12 text-gray-500"><FileText size={40} className="mx-auto mb-3 opacity-30"/><p>No bills set up yet.</p></div>
+      ) : (
+        <>
+          {db.housemates.filter(h=>h.active!==false).length > 0 && (
+            <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+              <h3 className="text-sm font-semibold text-gray-400 mb-3">Per-Person Split</h3>
+              {db.housemates.filter(h=>h.active!==false).map((hm,i)=>(
+                <div key={hm.id} className="flex justify-between items-center py-1.5 text-sm">
+                  <div className="flex items-center gap-2">
+                    <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold" style={{background:COLORS[i%COLORS.length]+"33",color:COLORS[i%COLORS.length]}}>{hm.name[0]}</div>
+                    <span>{hm.name}</span>
+                  </div>
+                  <span className="text-gray-400">{fmt(totalBills / Math.max(db.housemates.filter(h=>h.active!==false).length,1))}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {db.bills.map(bill=>{
+            const pd = billPaid(bill.id);
+            return (
+              <div key={bill.id} className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+                <div className="flex items-center justify-between mb-3">
+                  <div>
+                    <p className="font-semibold">{bill.name}</p>
+                    <div className="flex gap-2 items-center mt-0.5">
+                      <p className="text-xs text-gray-500">{fmt(bill.amount)}/mo</p>
+                      {bill.recurring && <Badge text="Recurring" color="indigo"/>}
+                    </div>
+                  </div>
+                  {isAdmin && <Btn variant="danger" size="sm" onClick={()=>removeBill(bill.id)}><Trash2 size={14}/></Btn>}
+                </div>
+                <ProgressBar paid={pd} total={bill.amount}/>
+                <p className="text-xs text-gray-500 mt-1">{fmt(pd)} / {fmt(bill.amount)}</p>
+              </div>
+            );
+          })}
+        </>
+      )}
+      {/* Recurring */}
+      {isAdmin && db.recurring.length > 0 && (
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+          <h3 className="text-sm font-semibold text-gray-400 mb-3">Recurring Transactions</h3>
+          {db.recurring.map(r=>(
+            <div key={r.id} className="flex items-center justify-between py-2 border-b border-gray-800 last:border-0">
+              <div>
+                <p className="text-sm">{r.name}</p>
+                <p className="text-xs text-gray-500">{fmt(r.amount)}/mo</p>
+              </div>
+              <Btn variant="danger" size="sm" onClick={()=>removeRecurring(r.id)}><Trash2 size={12}/></Btn>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  // ─── SETTINGS (admin) ───
+  const SettingsPage = () => (
+    <div className="space-y-4">
+      <h2 className="text-lg font-bold">Property Settings</h2>
+      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-3">
+        <Input label="Property Name" value={db.house.name} onChange={v=>save({...db,house:{...db.house,name:v}})} placeholder="My Rental"/>
+        <Input label="Monthly Landlord Rent" value={db.house.landlordRent||""} onChange={v=>save({...db,house:{...db.house,landlordRent:parseFloat(v)||0}})} type="number"/>
+        <Input label="Rent Due Day" value={db.house.rentDueDay||""} onChange={v=>save({...db,house:{...db.house,rentDueDay:parseInt(v)||1}})} type="number"/>
+        <div>
+          <label className="text-sm text-gray-400 mb-1 block">Currency</label>
+          <div className="flex gap-2">
+            {["$","€","£","¥"].map(sym=>(
+              <button key={sym} onClick={()=>save({...db,house:{...db.house,currency:sym}})}
+                className={`w-11 h-11 rounded-xl text-lg font-bold transition ${db.house.currency===sym?"bg-indigo-600 text-white":"bg-gray-800 text-gray-400 hover:bg-gray-700"}`}>{sym}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+        <h3 className="text-sm font-semibold text-gray-400 mb-3">Generate Monthly Payments</h3>
+        <p className="text-xs text-gray-500 mb-3">Creates pending rent and bill entries for {monthLabel(month)}. Prevents duplicates.</p>
+        <Btn onClick={generateMonthly} disabled={db.generatedMonths.includes(month)}>
+          <RefreshCw size={16}/> {db.generatedMonths.includes(month)?"Already Generated":"Generate for "+monthLabel(month)}
+        </Btn>
+      </div>
+      <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
+        <h3 className="text-sm font-semibold text-red-400 mb-3">Danger Zone</h3>
+        <Btn variant="danger" onClick={async()=>{ if(confirm("Reset ALL data including users? Cannot undo.")){await save(defaultDB);setUser(null);} }}>
+          <Trash2 size={16}/> Reset Everything
+        </Btn>
+      </div>
+    </div>
+  );
+
+  const pages = { dashboard:DashboardPage, housemates:HousematesPage, payments:PaymentsPage, bills:BillsPage, settings:SettingsPage };
+  const PageComponent = pages[page] || DashboardPage;
+
+  return (
+    <div className="min-h-screen bg-gray-950 text-white flex">
+      <Sidebar/>
+      <div className="flex-1 min-w-0">
+        <MobileHeader/>
+        <div className="hidden lg:block sticky top-0 z-30 bg-gray-950/90 backdrop-blur px-6 pt-5">
+          <MonthNav/>
+        </div>
+        <div className="p-4 lg:p-6 pb-24 lg:pb-6">
+          <PageComponent/>
+        </div>
+      </div>
+      <MobileNav/>
+
+      {/* MODALS */}
+      {modal==="addHm" && (
+        <Modal title="Add Housemate" onClose={()=>setModal(null)}>
+          <Input label="Name" value={form.name} onChange={v=>setForm({...form,name:v})} placeholder="e.g. Alex"/>
+          <Input label="Monthly Share" value={form.share} onChange={v=>setForm({...form,share:v})} type="number" placeholder="0.00"/>
+          <Btn className="w-full mt-1" onClick={addHousemate}><Plus size={16}/> Add</Btn>
+        </Modal>
+      )}
+      {modal==="addBill" && (
+        <Modal title="Add Bill" onClose={()=>setModal(null)}>
+          <Input label="Bill Name" value={form.name} onChange={v=>setForm({...form,name:v})} placeholder="e.g. Electricity"/>
+          <Input label="Amount" value={form.amount} onChange={v=>setForm({...form,amount:v})} type="number" placeholder="0.00"/>
+          <div className="mb-3 flex items-center gap-2">
+            <input type="checkbox" checked={form.recurring!==false} onChange={e=>setForm({...form,recurring:e.target.checked})}
+              className="w-4 h-4 rounded bg-gray-700 border-gray-600 text-indigo-600 focus:ring-indigo-500"/>
+            <label className="text-sm text-gray-400">Recurring monthly</label>
+          </div>
+          <Btn className="w-full" onClick={addBill}><Plus size={16}/> Add Bill</Btn>
+        </Modal>
+      )}
+      {modal==="addPayment" && (
+        <Modal title="Add Payment" onClose={()=>setModal(null)}>
+          <div className="mb-3">
+            <label className="text-sm text-gray-400 mb-1 block">Type</label>
+            <div className="flex gap-2">
+              {[{v:"rent_in",l:"Rent In"},{v:"rent_out",l:"Landlord"},{v:"bill",l:"Bill"}].map(t=>(
+                <button key={t.v} onClick={()=>setForm({category:t.v,amount:form.amount||""})}
+                  className={`flex-1 py-2 text-xs font-medium rounded-lg transition ${form.category===t.v?"bg-indigo-600 text-white":"bg-gray-700 text-gray-400"}`}>{t.l}</button>
+              ))}
+            </div>
+          </div>
+          {form.category==="rent_in" && (
+            <div className="mb-3">
+              <label className="text-sm text-gray-400 mb-1 block">Housemate</label>
+              <div className="flex gap-2 flex-wrap">
+                {db.housemates.filter(h=>h.active!==false).map(h=>(
+                  <button key={h.id} onClick={()=>setForm({...form,housemateId:h.id,amount:h.share.toString()})}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition ${form.housemateId===h.id?"bg-indigo-600 text-white":"bg-gray-700 text-gray-400"}`}>{h.name}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {form.category==="bill" && (
+            <div className="mb-3">
+              <label className="text-sm text-gray-400 mb-1 block">Bill</label>
+              <div className="flex gap-2 flex-wrap">
+                {db.bills.map(b=>(
+                  <button key={b.id} onClick={()=>setForm({...form,billId:b.id,billName:b.name,amount:b.amount.toString()})}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg transition ${form.billId===b.id?"bg-indigo-600 text-white":"bg-gray-700 text-gray-400"}`}>{b.name}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          <Input label="Amount" value={form.amount} onChange={v=>setForm({...form,amount:v})} type="number"/>
+          <Btn className="w-full mt-1" variant="success" onClick={()=>{
+            addPayment(form.category, form.amount, {
+              housemateId:form.housemateId, billId:form.billId, billName:form.billName, status:"paid"
+            });
+            setModal(null); setForm({});
+          }}><Check size={16}/> Record Payment</Btn>
+        </Modal>
+      )}
+    </div>
+  );
+}
